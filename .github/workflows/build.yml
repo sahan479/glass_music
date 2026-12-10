@@ -1,0 +1,561 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.9"
+          channel: stable
+
+      - name: Generate pubspec.yaml and main.dart
+        run: |
+          cat <<'EOF' > pubspec.yaml
+          name: glass_music
+          description: Music player with background play and liquid glass UI
+          publish_to: none
+          version: 1.0.0+1
+
+          environment:
+            sdk: ">=3.5.0 <4.0.0"
+
+          dependencies:
+            flutter:
+              sdk: flutter
+            just_audio: 0.10.6
+            just_audio_background: 0.0.1-beta.17
+            audio_session: any
+            liquid_glass_widgets: 1.27.0
+            http: ^1.2.0
+            shared_preferences: ^2.3.0
+
+          flutter:
+            uses-material-design: true
+          EOF
+
+          cat <<'EOF' > main.dart
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:ui' show ImageFilter;
+
+          import 'package:audio_session/audio_session.dart';
+          import 'package:flutter/material.dart';
+          import 'package:flutter/services.dart';
+          import 'package:http/http.dart' as http;
+          import 'package:just_audio/just_audio.dart';
+          import 'package:just_audio_background/just_audio_background.dart';
+          import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+          import 'package:shared_preferences/shared_preferences.dart';
+
+          const appTitle = 'Glass Music';
+          const kApiHost = 'api.audius.co';
+          const kApiKey = '';
+          const kAccent = Color(0xFF1ED760);
+
+          late final AudioPlayer player;
+          final messengerKey = GlobalKey<ScaffoldMessengerState>();
+          final likes = ValueNotifier<List<Song>>([]);
+
+          Future<void> main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+
+            await JustAudioBackground.init(
+              androidNotificationChannelId: 'com.glassmusic.audio',
+              androidNotificationChannelName: 'Music playback',
+              androidNotificationOngoing: true,
+            );
+            final session = await AudioSession.instance;
+            await session.configure(const AudioSessionConfiguration.music());
+
+            player = AudioPlayer(maxSkipsOnError: 3);
+            player.errorStream.listen((_) => toast('This song could not be played'));
+
+            await loadLikes();
+            await LiquidGlassWidgets.initialize();
+            SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
+
+            runApp(LiquidGlassWidgets.wrap(
+              adaptiveQuality: true,
+              brightnessResolver: (_) => Brightness.dark,
+              child: const MusicApp(),
+            ));
+          }
+
+          void toast(String text) {
+            messengerKey.currentState?.showSnackBar(SnackBar(content: Text(text)));
+          }
+
+          Map<String, String> apiParams([Map<String, String> extra = const {}]) => {
+                ...extra,
+                'app_name': 'GlassMusic',
+                if (kApiKey.isNotEmpty) 'api_key': kApiKey,
+              };
+
+          class Song {
+            const Song({
+              required this.id,
+              required this.title,
+              required this.artist,
+              required this.art,
+              required this.seconds,
+            });
+
+            final String id;
+            final String title;
+            final String artist;
+            final String art;
+            final int seconds;
+
+            factory Song.fromAudius(Map<String, dynamic> j) {
+              final artwork = j['artwork'] is Map ? j['artwork'] as Map : const {};
+              final user = j['user'] is Map ? j['user'] as Map : const {};
+              return Song(
+                id: '${j['id']}',
+                title: '${j['title'] ?? 'Unknown'}',
+                artist: '${user['name'] ?? 'Unknown artist'}',
+                art: '${artwork['480x480'] ?? ''}',
+                seconds: (j['duration'] as num?)?.toInt() ?? 0,
+              );
+            }
+
+            factory Song.fromJson(Map<String, dynamic> j) => Song(
+                  id: j['id'] as String,
+                  title: j['title'] as String,
+                  artist: j['artist'] as String,
+                  art: j['art'] as String,
+                  seconds: j['seconds'] as int,
+                );
+
+            factory Song.fromMediaItem(MediaItem m) => Song(
+                  id: m.id,
+                  title: m.title,
+                  artist: m.artist ?? '',
+                  art: m.artUri?.toString() ?? '',
+                  seconds: m.duration?.inSeconds ?? 0,
+                );
+
+            Map<String, dynamic> toJson() => {
+                  'id': id,
+                  'title': title,
+                  'artist': artist,
+                  'art': art,
+                  'seconds': seconds,
+                };
+
+            AudioSource toSource() => AudioSource.uri(
+                  Uri.https(kApiHost, '/v1/tracks/$id/stream', apiParams()),
+                  tag: MediaItem(
+                    id: id,
+                    title: title,
+                    artist: artist,
+                    artUri: art.isEmpty ? null : Uri.parse(art),
+                    duration: seconds > 0 ? Duration(seconds: seconds) : null,
+                  ),
+                );
+          }
+
+          Future<List<Song>> fetchSongs(String path,
+              [Map<String, String> query = const {}]) async {
+            final uri = Uri.https(kApiHost, path, apiParams(query));
+            final res = await http.get(uri).timeout(const Duration(seconds: 20));
+            if (res.statusCode != 200) {
+              throw Exception('Server error ${res.statusCode}');
+            }
+            final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+            final data = body['data'] as List? ?? [];
+            return data
+                .cast>()
+                .where((t) => t['is_streamable'] != false && t['is_stream_gated'] != true)
+                .map(Song.fromAudius)
+                .toList();
+          }
+
+          Future<void> loadLikes() async {
+            final prefs = await SharedPreferences.getInstance();
+            likes.value = (prefs.getStringList('likes') ?? [])
+                .map((s) => Song.fromJson(jsonDecode(s) as Map<String, dynamic>))
+                .toList();
+          }
+
+          Future<void> toggleLike(Song song) async {
+            final list = List<Song>.of(likes.value);
+            final i = list.indexWhere((s) => s.id == song.id);
+            if (i >= 0) {
+              list.removeAt(i);
+            } else {
+              list.insert(0, song);
+            }
+            likes.value = list;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setStringList(
+                'likes', list.map((s) => jsonEncode(s.toJson())).toList());
+          }
+
+          Future<void> playQueue(List<Song> songs, int index) async {
+            try {
+              await player.setAudioSources(
+                songs.map((s) => s.toSource()).toList(),
+                initialIndex: index,
+                initialPosition: Duration.zero,
+              );
+              unawaited(player.play());
+            } on PlayerInterruptedException {
+            } catch (_) {
+              toast('Could not play. Check your internet connection.');
+            }
+          }
+
+          class MusicApp extends StatelessWidget {
+            const MusicApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: appTitle,
+                debugShowCheckedModeBanner: false,
+                scaffoldMessengerKey: messengerKey,
+                theme: ThemeData(
+                  useMaterial3: true,
+                  brightness: Brightness.dark,
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: kAccent,
+                    brightness: Brightness.dark,
+                  ),
+                  scaffoldBackgroundColor: Colors.black,
+                ),
+                home: const Shell(),
+              );
+            }
+          }
+
+          class Glass extends StatelessWidget {
+            const Glass({
+              super.key,
+              required this.child,
+              this.radius = 28,
+              this.padding,
+            });
+
+            final Widget child;
+            final double radius;
+            final EdgeInsetsGeometry? padding;
+
+            @override
+            Widget build(BuildContext context) {
+              return GlassContainer(
+                useOwnLayer: true,
+                quality: GlassQuality.premium,
+                shape: LiquidRoundedSuperellipse(borderRadius: radius),
+                settings: const LiquidGlassSettings(
+                  thickness: 24,
+                  blur: 6,
+                  glassColor: Color(0x22FFFFFF),
+                  lightIntensity: 0.8,
+                  saturation: 1.6,
+                  refractiveIndex: 1.3,
+                  chromaticAberration: 0.03,
+                ),
+                padding: padding,
+                child: Material(type: MaterialType.transparency, child: child),
+              );
+            }
+          }
+
+          class NowSong extends StatelessWidget {
+            const NowSong({super.key, required this.builder});
+
+            final Widget Function(BuildContext context, MediaItem? item) builder;
+
+            @override
+            Widget build(BuildContext context) {
+              return StreamBuilder<SequenceState?>(
+                stream: player.sequenceStateStream,
+                builder: (context, snap) {
+                  final item = snap.data?.currentSource?.tag as MediaItem?;
+                  return builder(context, item);
+                },
+              );
+            }
+          }
+
+          class Ambient extends StatelessWidget {
+            const Ambient({super.key, required this.url});
+
+            final String url;
+
+            @override
+            Widget build(BuildContext context) {
+              return RepaintBoundary(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF4A2380),
+                            Color(0xFF0C0C14),
+                            Color(0xFF0F5A4E),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (url.isNotEmpty)
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 35, sigmaY: 35),
+                        child: Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    const ColoredBox(color: Color(0x73000000)),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class Artwork extends StatelessWidget {
+            const Artwork({super.key, required this.url, this.size, this.radius = 10});
+
+            final String url;
+            final double? size;
+            final double radius;
+
+            @override
+            Widget build(BuildContext context) {
+              final fallback = Container(
+                color: const Color(0xFF2A2A36),
+                child: const Icon(Icons.music_note_rounded, color: Colors.white54),
+              );
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: SizedBox(
+                  width: size,
+                  height: size,
+                  child: url.isEmpty
+                      ? fallback
+                      : Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => fallback,
+                        ),
+                ),
+              );
+            }
+          }
+
+          class LikeButton extends StatelessWidget {
+            const LikeButton({super.key, required this.song});
+
+            final Song song;
+
+            @override
+            Widget build(BuildContext context) {
+              return ValueListenableBuilder<List<Song>>(
+                valueListenable: likes,
+                builder: (context, list, _) {
+                  final liked = list.any((s) => s.id == song.id);
+                  return IconButton(
+                    icon: Icon(
+                      liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      color: liked ? kAccent : Colors.white70,
+                    ),
+                    onPressed: () => toggleLike(song),
+                  );
+                },
+              );
+            }
+          }
+
+          class Shell extends StatefulWidget {
+            const Shell({super.key});
+
+            @override
+            State<Shell> createState() => _ShellState();
+          }
+
+          class _ShellState extends State<Shell> {
+            int _tab = 0;
+
+            Widget _navItem(int i, IconData icon, String label) {
+              final color = _tab == i ? kAccent : Colors.white70;
+              return Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    setState(() {
+                      _tab = i;
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, color: color),
+                        Text(label, style: TextStyle(fontSize: 11, color: color)),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                resizeToAvoidBottomInset: false,
+                body: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: NowSong(
+                        builder: (_, item) =>
+                            Ambient(url: item?.artUri?.toString() ?? ''),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IndexedStack(
+                        index: _tab,
+                        children: const [HomePage(), SearchPage(), LibraryPage()],
+                      ),
+                    ),
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 10 + MediaQuery.paddingOf(context).bottom,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const MiniPlayer(),
+                          const SizedBox(height: 10),
+                          Glass(
+                            radius: 32,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Row(
+                              children: [
+                                _navItem(0, Icons.home_rounded, 'Home'),
+                                _navItem(1, Icons.search_rounded, 'Search'),
+                                _navItem(2, Icons.library_music_rounded, 'Library'),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class SongList extends StatelessWidget {
+            const SongList({super.key, required this.songs});
+
+            final List<Song> songs;
+
+            @override
+            Widget build(BuildContext context) {
+              return ListView.builder(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding:
+                    EdgeInsets.only(bottom: 200 + MediaQuery.paddingOf(context).bottom),
+                itemCount: songs.length,
+                itemBuilder: (context, i) {
+                  final song = songs[i];
+                  return ListTile(
+                    leading: Artwork(url: song.art, size: 52),
+                    title: NowSong(
+                      builder: (_, item) => Text(
+                        song.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: item?.id == song.id ? kAccent : Colors.white,
+                        ),
+                      ),
+                    ),
+                    subtitle: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white60),
+                    ),
+                    trailing: LikeButton(song: song),
+                    onTap: () => playQueue(List<Song>.of(songs), i),
+                  );
+                },
+              );
+            }
+          }
+
+          class SongsView extends StatelessWidget {
+            const SongsView({super.key, required this.future, required this.onRetry});
+
+            final Future<List<Song>> future;
+            final VoidCallback onRetry;
+
+            @override
+            Widget build(BuildContext context) {
+              return FutureBuilder<List<Song>>(
+                future: future,
+                builder: (context, snap) {
+                  if (snap.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snap.hasError) {
+                    return Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Could not load songs'),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              '${snap.error}',
+                              textAlign: TextAlign.center,
+                              style:
+                                  const TextStyle(fontSize: 12, color: Colors.white54),
+                            ),
+                          ),
+                          FilledButton(onPressed: onRetry, child: const Text('Retry')),
+                        ],
+                      ),
+                    );
+                  }
+                  final songs = snap.data ?? [];
+                  if (songs.isEmpty) {
+                    return const Center(child: Text('No songs found'));
+                  }
+                  return SongList(songs: songs);
+                },
+              );
+            }
+          }
+
+          class PageTitle extends StatelessWidget {
+            const PageTitle(this.text, {super.key});
+
+            final Strin

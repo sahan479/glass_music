@@ -558,4 +558,1577 @@ jobs:
           class PageTitle extends StatelessWidget {
             const PageTitle(this.text, {super.key});
 
-            final Strin
+            final Strin id;
+            final String title;
+            final String artist;
+            final String art;
+            final int seconds;
+
+            factory Song.fromAudius(Map<String, dynamic> j) {
+              final artwork = j['artwork'] is Map ? j['artwork'] as Map : const {};
+              final user = j['user'] is Map ? j['user'] as Map : const {};
+              return Song(
+                id: '${j['id']}',
+                title: '${j['title'] ?? 'Unknown'}',
+                artist: '${user['name'] ?? 'Unknown artist'}',
+                art: '${artwork['480x480'] ?? ''}',
+                seconds: (j['duration'] as num?)?.toInt() ?? 0,
+              );
+            }
+
+            factory Song.fromJson(Map<String, dynamic> j) => Song(
+                  id: j['id'] as String,
+                  title: j['title'] as String,
+                  artist: j['artist'] as String,
+                  art: j['art'] as String,
+                  seconds: j['seconds'] as int,
+                );
+
+            factory Song.fromMediaItem(MediaItem m) => Song(
+                  id: m.id,
+                  title: m.title,
+                  artist: m.artist ?? '',
+                  art: m.artUri?.toString() ?? '',
+                  seconds: m.duration?.inSeconds ?? 0,
+                );
+
+            Map<String, dynamic> toJson() => {
+                  'id': id,
+                  'title': title,
+                  'artist': artist,
+                  'art': art,
+                  'seconds': seconds,
+                };
+
+            AudioSource toSource() => AudioSource.uri(
+                  Uri.https(kApiHost, '/v1/tracks/$id/stream', apiParams()),
+                  tag: MediaItem(
+                    id: id,
+                    title: title,
+                    artist: artist,
+                    artUri: art.isEmpty ? null : Uri.parse(art),
+                    duration: seconds > 0 ? Duration(seconds: seconds) : null,
+                  ),
+                );
+          }
+
+          Future<List<Song>> fetchSongs(String path,
+              [Map<String, String> query = const {}]) async {
+            final uri = Uri.https(kApiHost, path, apiParams(query));
+            final res = await http.get(uri).timeout(const Duration(seconds: 20));
+            if (res.statusCode != 200) {
+              throw Exception('Server error ${res.statusCode}');
+            }
+            final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+            final data = body['data'] as List? ?? [];
+            return data
+                .cast>()
+                .where((t) => t['is_streamable'] != false && t['is_stream_gated'] != true)
+                .map(Song.fromAudius)
+                .toList();
+          }
+
+          Future<void> loadLikes() async {
+            final prefs = await SharedPreferences.getInstance();
+            likes.value = (prefs.getStringList('likes') ?? [])
+                .map((s) => Song.fromJson(jsonDecode(s) as Map<String, dynamic>))
+                .toList();
+          }
+
+          Future<void> toggleLike(Song song) async {
+            final list = List<Song>.of(likes.value);
+            final i = list.indexWhere((s) => s.id == song.id);
+            if (i >= 0) {
+              list.removeAt(i);
+            } else {
+              list.insert(0, song);
+            }
+            likes.value = list;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setStringList(
+                'likes', list.map((s) => jsonEncode(s.toJson())).toList());
+          }
+
+          Future<void> playQueue(List<Song> songs, int index) async {
+            try {
+              await player.setAudioSources(
+                songs.map((s) => s.toSource()).toList(),
+                initialIndex: index,
+                initialPosition: Duration.zero,
+              );
+              unawaited(player.play());
+            } on PlayerInterruptedException {
+            } catch (_) {
+              toast('Could not play. Check your internet connection.');
+            }
+          }
+
+          class MusicApp extends StatelessWidget {
+            const MusicApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: appTitle,
+                debugShowCheckedModeBanner: false,
+                scaffoldMessengerKey: messengerKey,
+                theme: ThemeData(
+                  useMaterial3: true,
+                  brightness: Brightness.dark,
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: kAccent,
+                    brightness: Brightness.dark,
+                  ),
+                  scaffoldBackgroundColor: Colors.black,
+                ),
+                home: const Shell(),
+              );
+            }
+          }
+
+          class Glass extends StatelessWidget {
+            const Glass({
+              super.key,
+              required this.child,
+              this.radius = 28,
+              this.padding,
+            });
+
+            final Widget child;
+            final double radius;
+            final EdgeInsetsGeometry? padding;
+
+            @override
+            Widget build(BuildContext context) {
+              return GlassContainer(
+                useOwnLayer: true,
+                quality: GlassQuality.premium,
+                shape: LiquidRoundedSuperellipse(borderRadius: radius),
+                settings: const LiquidGlassSettings(
+                  thickness: 24,
+                  blur: 6,
+                  glassColor: Color(0x22FFFFFF),
+                  lightIntensity: 0.8,
+                  saturation: 1.6,
+                  refractiveIndex: 1.3,
+                  chromaticAberration: 0.03,
+                ),
+                padding: padding,
+                child: Material(type: MaterialType.transparency, child: child),
+              );
+            }
+          }
+
+          class NowSong extends StatelessWidget {
+            const NowSong({super.key, required this.builder});
+
+            final Widget Function(BuildContext context, MediaItem? item) builder;
+
+            @override
+            Widget build(BuildContext context) {
+              return StreamBuilder<SequenceState?>(
+                stream: player.sequenceStateStream,
+                builder: (context, snap) {
+                  final item = snap.data?.currentSource?.tag as MediaItem?;
+                  return builder(context, item);
+                },
+              );
+            }
+          }
+
+          class Ambient extends StatelessWidget {
+            const Ambient({super.key, required this.url});
+
+            final String url;
+
+            @override
+            Widget build(BuildContext context) {
+              return RepaintBoundary(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF4A2380),
+                            Color(0xFF0C0C14),
+                            Color(0xFF0F5A4E),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (url.isNotEmpty)
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 35, sigmaY: 35),
+                        child: Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    const ColoredBox(color: Color(0x73000000)),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class Artwork extends StatelessWidget {
+            const Artwork({super.key, required this.url, this.size, this.radius = 10});
+
+            final String url;
+            final double? size;
+            final double radius;
+
+            @override
+            Widget build(BuildContext context) {
+              final fallback = Container(
+                color: const Color(0xFF2A2A36),
+                child: const Icon(Icons.music_note_rounded, color: Colors.white54),
+              );
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: SizedBox(
+                  width: size,
+                  height: size,
+                  child: url.isEmpty
+                      ? fallback
+                      : Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => fallback,
+                        ),
+                ),
+              );
+            }
+          }
+
+          class LikeButton extends StatelessWidget {
+            const LikeButton({super.key, required this.song});
+
+            final Song song;
+
+            @override
+            Widget build(BuildContext context) {
+              return ValueListenableBuilder<List<Song>>(
+                valueListenable: likes,
+                builder: (context, list, _) {
+                  final liked = list.any((s) => s.id == song.id);
+                  return IconButton(
+                    icon: Icon(
+                      liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      color: liked ? kAccent : Colors.white70,
+                    ),
+                    onPressed: () => toggleLike(song),
+                  );
+                },
+              );
+            }
+          }
+
+          class Shell extends StatefulWidget {
+            const Shell({super.key});
+
+            @override
+            State<Shell> createState() => _ShellState();
+          }
+
+          class _ShellState extends State<Shell> {
+            int _tab = 0;
+
+            Widget _navItem(int i, IconData icon, String label) {
+              final color = _tab == i ? kAccent : Colors.white70;
+              return Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    setState(() {
+                      _tab = i;
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, color: color),
+                        Text(label, style: TextStyle(fontSize: 11, color: color)),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                resizeToAvoidBottomInset: false,
+                body: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: NowSong(
+                        builder: (_, item) =>
+                            Ambient(url: item?.artUri?.toString() ?? ''),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IndexedStack(
+                        index: _tab,
+                        children: const [HomePage(), SearchPage(), LibraryPage()],
+                      ),
+                    ),
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 10 + MediaQuery.paddingOf(context).bottom,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const MiniPlayer(),
+                          const SizedBox(height: 10),
+                          Glass(
+                            radius: 32,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Row(
+                              children: [
+                                _navItem(0, Icons.home_rounded, 'Home'),
+                                _navItem(1, Icons.search_rounded, 'Search'),
+                                _navItem(2, Icons.library_music_rounded, 'Library'),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class SongList extends StatelessWidget {
+            const SongList({super.key, required this.songs});
+
+            final List<Song> songs;
+
+            @override
+            Widget build(BuildContext context) {
+              return ListView.builder(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding:
+                    EdgeInsets.only(bottom: 200 + MediaQuery.paddingOf(context).bottom),
+                itemCount: songs.length,
+                itemBuilder: (context, i) {
+                  final song = songs[i];
+                  return ListTile(
+                    leading: Artwork(url: song.art, size: 52),
+                    title: NowSong(
+                      builder: (_, item) => Text(
+                        song.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: item?.id == song.id ? kAccent : Colors.white,
+                        ),
+                      ),
+                    ),
+                    subtitle: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white60),
+                    ),
+                    trailing: LikeButton(song: song),
+                    onTap: () => playQueue(List<Song>.of(songs), i),
+                  );
+                },
+              );
+            }
+          }
+
+          class SongsView extends StatelessWidget {
+            const SongsView({super.key, required this.future, required this.onRetry});
+
+            final Future<List<Song>> future;
+            final VoidCallback onRetry;
+
+            @override
+            Widget build(BuildContext context) {
+              return FutureBuilder<List<Song>>(
+                future: future,
+                builder: (context, snap) {
+                  if (snap.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snap.hasError) {
+                    return Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Could not load songs'),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              '${snap.error}',
+                              textAlign: TextAlign.center,
+                              style:
+                                  const TextStyle(fontSize: 12, color: Colors.white54),
+                            ),
+                          ),
+                          FilledButton(onPressed: onRetry, child: const Text('Retry')),
+                        ],
+                      ),
+                    );
+                  }
+                  final songs = snap.data ?? [];
+                  if (songs.isEmpty) {
+                    return const Center(child: Text('No songs found'));
+                  }
+                  return SongList(songs: songs);
+                },
+              );
+            }
+          }
+
+          class PageTitle extends StatelessWidget {
+            const PageTitle(this.text, {super.key});
+
+            final String text;
+
+            @override
+            Widget build(BuildContext context) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    text,
+                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
+
+            @override
+            State<HomePage> createState() => _HomePageState();
+          }
+
+          class _HomePageState extends State<HomePage> {
+            static const _genres = {
+              'Trending': '',
+              'Pop': 'Pop',
+              'Hip-Hop': 'Hip-Hop/Rap',
+              'Lo-Fi': 'Lo-Fi',
+              'Electronic': 'Electronic',
+              'R&B': 'R&B/Soul',
+            };
+
+            String _selected = 'Trending';
+            late Future<List<Song>> _future = _load();
+
+            Future<List<Song>> _load() {
+              final genre = _genres[_selected] ?? '';
+              return fetchSongs(
+                  '/v1/tracks/trending', {if (genre.isNotEmpty) 'genre': genre});
+            }
+
+            void _reload() {
+              setState(() {
+                _future = _load();
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final hour = DateTime.now().hour;
+              final greeting = hour < 12
+                  ? 'Good morning'
+                  : hour < 18
+                      ? 'Good afternoon'
+                      : 'Good evening';
+              return SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    PageTitle(greeting),
+                    SizedBox(
+                      height: 48,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        children: [
+                          for (final name in _genres.keys)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(name),
+                                selected: _selected == name,
+                                onSelected: (_) {
+                                  _selected = name;
+                                  _reload();
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Expanded(child: SongsView(future: _future, onRetry: _reload)),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class SearchPage extends StatefulWidget {
+            const SearchPage({super.key});
+
+            @override
+            State<SearchPage> createState() => _SearchPageState();
+          }
+
+          class _SearchPageState extends State<SearchPage> {
+            Timer? _debounce;
+            String _query = '';
+            Future<List<Song>>? _future;
+
+            void _search() {
+              if (!mounted) return;
+              setState(() {
+                _future = _query.isEmpty
+                    ? null
+                    : fetchSongs('/v1/tracks/search', {'query': _query});
+              });
+            }
+
+            void _onChanged(String  id;
+            final String title;
+            final String artist;
+            final String art;
+            final int seconds;
+
+            factory Song.fromAudius(Map<String, dynamic> j) {
+              final artwork = j['artwork'] is Map ? j['artwork'] as Map : const {};
+              final user = j['user'] is Map ? j['user'] as Map : const {};
+              return Song(
+                id: '${j['id']}',
+                title: '${j['title'] ?? 'Unknown'}',
+                artist: '${user['name'] ?? 'Unknown artist'}',
+                art: '${artwork['480x480'] ?? ''}',
+                seconds: (j['duration'] as num?)?.toInt() ?? 0,
+              );
+            }
+
+            factory Song.fromJson(Map<String, dynamic> j) => Song(
+                  id: j['id'] as String,
+                  title: j['title'] as String,
+                  artist: j['artist'] as String,
+                  art: j['art'] as String,
+                  seconds: j['seconds'] as int,
+                );
+
+            factory Song.fromMediaItem(MediaItem m) => Song(
+                  id: m.id,
+                  title: m.title,
+                  artist: m.artist ?? '',
+                  art: m.artUri?.toString() ?? '',
+                  seconds: m.duration?.inSeconds ?? 0,
+                );
+
+            Map<String, dynamic> toJson() => {
+                  'id': id,
+                  'title': title,
+                  'artist': artist,
+                  'art': art,
+                  'seconds': seconds,
+                };
+
+            AudioSource toSource() => AudioSource.uri(
+                  Uri.https(kApiHost, '/v1/tracks/$id/stream', apiParams()),
+                  tag: MediaItem(
+                    id: id,
+                    title: title,
+                    artist: artist,
+                    artUri: art.isEmpty ? null : Uri.parse(art),
+                    duration: seconds > 0 ? Duration(seconds: seconds) : null,
+                  ),
+                );
+          }
+
+          Future<List<Song>> fetchSongs(String path,
+              [Map<String, String> query = const {}]) async {
+            final uri = Uri.https(kApiHost, path, apiParams(query));
+            final res = await http.get(uri).timeout(const Duration(seconds: 20));
+            if (res.statusCode != 200) {
+              throw Exception('Server error ${res.statusCode}');
+            }
+            final body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+            final data = body['data'] as List? ?? [];
+            return data
+                .cast>()
+                .where((t) => t['is_streamable'] != false && t['is_stream_gated'] != true)
+                .map(Song.fromAudius)
+                .toList();
+          }
+
+          Future<void> loadLikes() async {
+            final prefs = await SharedPreferences.getInstance();
+            likes.value = (prefs.getStringList('likes') ?? [])
+                .map((s) => Song.fromJson(jsonDecode(s) as Map<String, dynamic>))
+                .toList();
+          }
+
+          Future<void> toggleLike(Song song) async {
+            final list = List<Song>.of(likes.value);
+            final i = list.indexWhere((s) => s.id == song.id);
+            if (i >= 0) {
+              list.removeAt(i);
+            } else {
+              list.insert(0, song);
+            }
+            likes.value = list;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setStringList(
+                'likes', list.map((s) => jsonEncode(s.toJson())).toList());
+          }
+
+          Future<void> playQueue(List<Song> songs, int index) async {
+            try {
+              await player.setAudioSources(
+                songs.map((s) => s.toSource()).toList(),
+                initialIndex: index,
+                initialPosition: Duration.zero,
+              );
+              unawaited(player.play());
+            } on PlayerInterruptedException {
+            } catch (_) {
+              toast('Could not play. Check your internet connection.');
+            }
+          }
+
+          class MusicApp extends StatelessWidget {
+            const MusicApp({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                title: appTitle,
+                debugShowCheckedModeBanner: false,
+                scaffoldMessengerKey: messengerKey,
+                theme: ThemeData(
+                  useMaterial3: true,
+                  brightness: Brightness.dark,
+                  colorScheme: ColorScheme.fromSeed(
+                    seedColor: kAccent,
+                    brightness: Brightness.dark,
+                  ),
+                  scaffoldBackgroundColor: Colors.black,
+                ),
+                home: const Shell(),
+              );
+            }
+          }
+
+          class Glass extends StatelessWidget {
+            const Glass({
+              super.key,
+              required this.child,
+              this.radius = 28,
+              this.padding,
+            });
+
+            final Widget child;
+            final double radius;
+            final EdgeInsetsGeometry? padding;
+
+            @override
+            Widget build(BuildContext context) {
+              return GlassContainer(
+                useOwnLayer: true,
+                quality: GlassQuality.premium,
+                shape: LiquidRoundedSuperellipse(borderRadius: radius),
+                settings: const LiquidGlassSettings(
+                  thickness: 24,
+                  blur: 6,
+                  glassColor: Color(0x22FFFFFF),
+                  lightIntensity: 0.8,
+                  saturation: 1.6,
+                  refractiveIndex: 1.3,
+                  chromaticAberration: 0.03,
+                ),
+                padding: padding,
+                child: Material(type: MaterialType.transparency, child: child),
+              );
+            }
+          }
+
+          class NowSong extends StatelessWidget {
+            const NowSong({super.key, required this.builder});
+
+            final Widget Function(BuildContext context, MediaItem? item) builder;
+
+            @override
+            Widget build(BuildContext context) {
+              return StreamBuilder<SequenceState?>(
+                stream: player.sequenceStateStream,
+                builder: (context, snap) {
+                  final item = snap.data?.currentSource?.tag as MediaItem?;
+                  return builder(context, item);
+                },
+              );
+            }
+          }
+
+          class Ambient extends StatelessWidget {
+            const Ambient({super.key, required this.url});
+
+            final String url;
+
+            @override
+            Widget build(BuildContext context) {
+              return RepaintBoundary(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF4A2380),
+                            Color(0xFF0C0C14),
+                            Color(0xFF0F5A4E),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (url.isNotEmpty)
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 35, sigmaY: 35),
+                        child: Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    const ColoredBox(color: Color(0x73000000)),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class Artwork extends StatelessWidget {
+            const Artwork({super.key, required this.url, this.size, this.radius = 10});
+
+            final String url;
+            final double? size;
+            final double radius;
+
+            @override
+            Widget build(BuildContext context) {
+              final fallback = Container(
+                color: const Color(0xFF2A2A36),
+                child: const Icon(Icons.music_note_rounded, color: Colors.white54),
+              );
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: SizedBox(
+                  width: size,
+                  height: size,
+                  child: url.isEmpty
+                      ? fallback
+                      : Image.network(
+                          url,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => fallback,
+                        ),
+                ),
+              );
+            }
+          }
+
+          class LikeButton extends StatelessWidget {
+            const LikeButton({super.key, required this.song});
+
+            final Song song;
+
+            @override
+            Widget build(BuildContext context) {
+              return ValueListenableBuilder<List<Song>>(
+                valueListenable: likes,
+                builder: (context, list, _) {
+                  final liked = list.any((s) => s.id == song.id);
+                  return IconButton(
+                    icon: Icon(
+                      liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      color: liked ? kAccent : Colors.white70,
+                    ),
+                    onPressed: () => toggleLike(song),
+                  );
+                },
+              );
+            }
+          }
+
+          class Shell extends StatefulWidget {
+            const Shell({super.key});
+
+            @override
+            State<Shell> createState() => _ShellState();
+          }
+
+          class _ShellState extends State<Shell> {
+            int _tab = 0;
+
+            Widget _navItem(int i, IconData icon, String label) {
+              final color = _tab == i ? kAccent : Colors.white70;
+              return Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(24),
+                  onTap: () {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    setState(() {
+                      _tab = i;
+                    });
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(icon, color: color),
+                        Text(label, style: TextStyle(fontSize: 11, color: color)),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                resizeToAvoidBottomInset: false,
+                body: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: NowSong(
+                        builder: (_, item) =>
+                            Ambient(url: item?.artUri?.toString() ?? ''),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IndexedStack(
+                        index: _tab,
+                        children: const [HomePage(), SearchPage(), LibraryPage()],
+                      ),
+                    ),
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 10 + MediaQuery.paddingOf(context).bottom,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const MiniPlayer(),
+                          const SizedBox(height: 10),
+                          Glass(
+                            radius: 32,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Row(
+                              children: [
+                                _navItem(0, Icons.home_rounded, 'Home'),
+                                _navItem(1, Icons.search_rounded, 'Search'),
+                                _navItem(2, Icons.library_music_rounded, 'Library'),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class SongList extends StatelessWidget {
+            const SongList({super.key, required this.songs});
+
+            final List<Song> songs;
+
+            @override
+            Widget build(BuildContext context) {
+              return ListView.builder(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                padding:
+                    EdgeInsets.only(bottom: 200 + MediaQuery.paddingOf(context).bottom),
+                itemCount: songs.length,
+                itemBuilder: (context, i) {
+                  final song = songs[i];
+                  return ListTile(
+                    leading: Artwork(url: song.art, size: 52),
+                    title: NowSong(
+                      builder: (_, item) => Text(
+                        song.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: item?.id == song.id ? kAccent : Colors.white,
+                        ),
+                      ),
+                    ),
+                    subtitle: Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white60),
+                    ),
+                    trailing: LikeButton(song: song),
+                    onTap: () => playQueue(List<Song>.of(songs), i),
+                  );
+                },
+              );
+            }
+          }
+
+          class SongsView extends StatelessWidget {
+            const SongsView({super.key, required this.future, required this.onRetry});
+
+            final Future<List<Song>> future;
+            final VoidCallback onRetry;
+
+            @override
+            Widget build(BuildContext context) {
+              return FutureBuilder<List<Song>>(
+                future: future,
+                builder: (context, snap) {
+                  if (snap.connectionState != ConnectionState.done) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (snap.hasError) {
+                    return Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Could not load songs'),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              '${snap.error}',
+                              textAlign: TextAlign.center,
+                              style:
+                                  const TextStyle(fontSize: 12, color: Colors.white54),
+                            ),
+                          ),
+                          FilledButton(onPressed: onRetry, child: const Text('Retry')),
+                        ],
+                      ),
+                    );
+                  }
+                  final songs = snap.data ?? [];
+                  if (songs.isEmpty) {
+                    return const Center(child: Text('No songs found'));
+                  }
+                  return SongList(songs: songs);
+                },
+              );
+            }
+          }
+
+          class PageTitle extends StatelessWidget {
+            const PageTitle(this.text, {super.key});
+
+            final String text;
+
+            @override
+            Widget build(BuildContext context) {
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    text,
+                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                  ),
+                ),
+              );
+            }
+          }
+
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
+
+            @override
+            State<HomePage> createState() => _HomePageState();
+          }
+
+          class _HomePageState extends State<HomePage> {
+            static const _genres = {
+              'Trending': '',
+              'Pop': 'Pop',
+              'Hip-Hop': 'Hip-Hop/Rap',
+              'Lo-Fi': 'Lo-Fi',
+              'Electronic': 'Electronic',
+              'R&B': 'R&B/Soul',
+            };
+
+            String _selected = 'Trending';
+            late Future<List<Song>> _future = _load();
+
+            Future<List<Song>> _load() {
+              final genre = _genres[_selected] ?? '';
+              return fetchSongs(
+                  '/v1/tracks/trending', {if (genre.isNotEmpty) 'genre': genre});
+            }
+
+            void _reload() {
+              setState(() {
+                _future = _load();
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final hour = DateTime.now().hour;
+              final greeting = hour < 12
+                  ? 'Good morning'
+                  : hour < 18
+                      ? 'Good afternoon'
+                      : 'Good evening';
+              return SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    PageTitle(greeting),
+                    SizedBox(
+                      height: 48,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        children: [
+                          for (final name in _genres.keys)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(name),
+                                selected: _selected == name,
+                                onSelected: (_) {
+                                  _selected = name;
+                                  _reload();
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Expanded(child: SongsView(future: _future, onRetry: _reload)),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class SearchPage extends StatefulWidget {
+            const SearchPage({super.key});
+
+            @override
+            State<SearchPage> createState() => _SearchPageState();
+          }
+
+          class _SearchPageState extends State<SearchPage> {
+            Timer? _debounce;
+            String _query = '';
+            Future<List<Song>>? _future;
+
+            void _search() {
+              if (!mounted) return;
+              setState(() {
+                _future = _query.isEmpty
+                    ? null
+                    : fetchSongs('/v1/tracks/search', {'query': _query});
+              });
+            }
+
+            void _onChanged(String  value) {
+              _debounce?.cancel();
+              _debounce = Timer(const Duration(milliseconds: 500), () {
+                _query = value.trim();
+                _search();
+              });
+            }
+
+            @override
+            void dispose() {
+              _debounce?.cancel();
+              super.dispose();
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final future = _future;
+              return SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    const PageTitle('Search'),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Glass(
+                        radius: 24,
+                        child: TextField(
+                          onChanged: _onChanged,
+                          textInputAction: TextInputAction.search,
+                          decoration: const InputDecoration(
+                            hintText: 'Songs or artists',
+                            prefixIcon: Icon(Icons.search_rounded),
+                            border: InputBorder.none,
+                            contentPadding: EdgeInsets.symmetric(vertical: 14),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: future == null
+                          ? const Center(child: Text('Find something to play'))
+                          : SongsView(future: future, onRetry: _search),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class LibraryPage extends StatelessWidget {
+            const LibraryPage({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    const PageTitle('Liked songs'),
+                    Expanded(
+                      child: ValueListenableBuilder<List<Song>>(
+                        valueListenable: likes,
+                        builder: (context, list, _) => list.isEmpty
+                            ? const Center(child: Text('Tap the heart to save songs'))
+                            : SongList(songs: list),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class PlayButton extends StatelessWidget {
+            const PlayButton({super.key, required this.size});
+
+            final double size;
+
+            @override
+            Widget build(BuildContext context) {
+              return StreamBuilder<PlayerState>(
+                stream: player.playerStateStream,
+                builder: (context, snap) {
+                  final state = snap.data?.processingState ?? player.processingState;
+                  final playing = snap.data?.playing ?? player.playing;
+                  if (state == ProcessingState.loading ||
+                      state == ProcessingState.buffering) {
+                    return SizedBox(
+                      width: size + 16,
+                      height: size + 16,
+                      child: const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    );
+                  }
+                  final done = state == ProcessingState.completed;
+                  return IconButton(
+                    iconSize: size,
+                    icon: Icon(playing && !done
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded),
+                    onPressed: () {
+                      if (done) {
+                        player.seek(Duration.zero, index: 0);
+                        player.play();
+                      } else if (playing) {
+                        player.pause();
+                      } else {
+                        player.play();
+                      }
+                    },
+                  );
+                },
+              );
+            }
+          }
+
+          void openNowPlaying(BuildContext context) {
+            FocusManager.instance.primaryFocus?.unfocus();
+            Navigator.of(context).push(PageRouteBuilder<void>(
+              pageBuilder: (_, __, ___) => const NowPlaying(),
+              transitionsBuilder: (_, animation, __, child) => SlideTransition(
+                position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
+                    .animate(CurvedAnimation(
+                        parent: animation, curve: Curves.easeOutCubic)),
+                child: child,
+              ),
+            ));
+          }
+
+          class MiniPlayer extends StatelessWidget {
+            const MiniPlayer({super.key});
+
+            @override
+            Widget build(BuildContext context) {
+              return NowSong(
+                builder: (context, item) {
+                  if (item == null) return const SizedBox.shrink();
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => openNowPlaying(context),
+                    child: Glass(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 6, 6),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Artwork(url: item.artUri?.toString() ?? '', size: 44),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(item.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600)),
+                                    Text(item.artist ?? '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 12, color: Colors.white70)),
+                                  ],
+                                ),
+                              ),
+                              const PlayButton(size: 30),
+                              IconButton(
+                                icon: const Icon(Icons.skip_next_rounded),
+                                onPressed: player.seekToNext,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          StreamBuilder<Duration>(
+                            stream: player.positionStream,
+                            builder: (context, snap) {
+                              final total = player.duration?.inMilliseconds ?? 0;
+                              final now = snap.data?.inMilliseconds ?? 0;
+                              return LinearProgressIndicator(
+                                value: total > 0 ? (now / total).clamp(0.0, 1.0) : 0.0,
+                                minHeight: 2,
+                                color: kAccent,
+                                backgroundColor: Colors.white24,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              );
+            }
+          }
+
+          String clock(Duration d) =>
+              '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+
+          class SeekBar extends StatefulWidget {
+            const SeekBar({super.key});
+
+            @override
+            State<SeekBar> createState() => _SeekBarState();
+          }
+
+          class _SeekBarState extends State<SeekBar> {
+            double? _drag;
+
+            @override
+            Widget build(BuildContext context) {
+              return StreamBuilder<Duration>(
+                stream: player.positionStream,
+                builder: (context, snap) {
+                  final total = player.duration ?? Duration.zero;
+                  final maxMs =
+                      total.inMilliseconds > 0 ? total.inMilliseconds.toDouble() : 1.0;
+                  final position =
+                      _drag ?? (snap.data ?? Duration.zero).inMilliseconds.toDouble();
+                  final value = position.clamp(0.0, maxMs).toDouble();
+                  return Column(
+                    children: [
+                      Slider(
+                        value: value,
+                        max: maxMs,
+                        activeColor: Colors.white,
+                        inactiveColor: Colors.white24,
+                        onChanged: (v) {
+                          setState(() {
+                            _drag = v;
+                          });
+                        },
+                        onChangeEnd: (v) async {
+                          await player.seek(Duration(milliseconds: v.round()));
+                          if (mounted) {
+                            setState(() {
+                              _drag = null;
+                            });
+                          }
+                        },
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(clock(Duration(milliseconds: value.round())),
+                                style: const TextStyle(fontSize: 12)),
+                            Text(clock(total), style: const TextStyle(fontSize: 12)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            }
+          }
+
+          class NowPlaying extends StatelessWidget {
+            const NowPlaying({super.key});
+
+            static const _nextLoop = {
+              LoopMode.off: LoopMode.all,
+              LoopMode.all: LoopMode.one,
+              LoopMode.one: LoopMode.off,
+            };
+
+            @override
+            Widget build(BuildContext context) {
+              return Scaffold(
+                body: NowSong(
+                  builder: (context, item) {
+                    final art = item?.artUri?.toString() ?? '';
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Ambient(url: art),
+                        SafeArea(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                            child: Column(
+                              children: [
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: IconButton(
+                                    iconSize: 32,
+                                    icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                                    onPressed: () => Navigator.of(context).pop(),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Center(
+                                    child: AspectRatio(
+                                      aspectRatio: 1,
+                                      child: Artwork(url: art, radius: 28),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+                                if (item != null) _controls(item),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              );
+            }
+
+            Widget _controls(MediaItem item) {
+              return Glass(
+                radius: 36,
+                padding: const EdgeInsets.fromLTRB(8, 16, 8, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      title: Text(item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.w700)),
+                      subtitle: Text(item.artist ?? '',
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: LikeButton(song: Song.fromMediaItem(item)),
+                    ),
+                    const SeekBar(),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        StreamBuilder<bool>(
+                          stream: player.shuffleModeEnabledStream,
+                          builder: (context, snap) {
+                            final on = snap.data ?? false;
+                            return IconButton(
+                              icon: Icon(Icons.shuffle_rounded,
+                                  color: on ? kAccent : Colors.white70),
+                              onPressed: () async {
+                                if (!on) await player.shuffle();
+                                await player.setShuffleModeEnabled(!on);
+                              },
+                            );
+                          },
+                        ),
+                        IconButton(
+                          iconSize: 38,
+                          icon: const Icon(Icons.skip_previous_rounded),
+                          onPressed: () {
+                            if (player.position.inSeconds > 3 || !player.hasPrevious) {
+                              player.seek(Duration.zero);
+                            } else {
+                              player.seekToPrevious();
+                            }
+                          },
+                        ),
+                        const PlayButton(size: 54),
+                        IconButton(
+                          iconSize: 38,
+                          icon: const Icon(Icons.skip_next_rounded),
+                          onPressed: player.seekToNext,
+                        ),
+                        StreamBuilder<LoopMode>(
+                          stream: player.loopModeStream,
+                          builder: (context, snap) {
+                            final mode = snap.data ?? LoopMode.off;
+                            return IconButton(
+                              icon: Icon(
+                                mode == LoopMode.one
+                                    ? Icons.repeat_one_rounded
+                                    : Icons.repeat_rounded,
+                                color: mode == LoopMode.off ? Colors.white70 : kAccent,
+                              ),
+                              onPressed: () => player.setLoopMode(_nextLoop[mode]!),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+          EOF
+
+      - name: Create Android project
+        run: |
+          flutter create --platforms=android --org com.glassmusic --project-name glass_music app
+          cp pubspec.yaml app/pubspec.yaml
+          cp main.dart app/lib/main.dart
+          rm -rf app/test app/analysis_options.yaml
+
+      - name: Enable background audio
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          main = Path('app/android/app/src/main')
+          manifest = main / 'AndroidManifest.xml'
+          text = manifest.read_text()
+
+          def swap(old, new):
+              global text
+              if old not in text:
+                  raise SystemExit('Not found in AndroidManifest.xml: ' + old)
+              text = text.replace(old, new, 1)
+
+          permissions = ''.join(
+              f'\n    <uses-permission android:name="android.permission.{p}"/>'
+              for p in ('INTERNET', 'WAKE_LOCK', 'FOREGROUND_SERVICE',
+                        'FOREGROUND_SERVICE_MEDIA_PLAYBACK'))
+
+          swap('xmlns:android="http://schemas.android.com/apk/res/android">',
+               'xmlns:android="http://schemas.android.com/apk/res/android" '
+               'xmlns:tools="http://schemas.android.com/tools">' + permissions)
+          swap('android:name=".MainActivity"',
+               'android:name="com.ryanheise.audioservice.AudioServiceActivity"')
+          swap('android:label="glass_music"', 'android:label="Glass Music"')
+          swap('</application>', '''
+                  <service android:name="com.ryanheise.audioservice.AudioService"
+                      android:foregroundServiceType="mediaPlayback"
+                      android:exported="true" tools:ignore="Instantiatable">
+                      <intent-filter>
+                          <action android:name="android.media.browse.MediaBrowserService"/>
+                      </intent-filter>
+                  </service>
+                  <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver"
+                      android:exported="true" tools:ignore="Instantiatable">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MEDIA_BUTTON"/>
+                      </intent-filter>
+                  </receiver>
+              </application>''')
+          manifest.write_text(text)
+
+          keep = main / 'res/raw/keep.xml'
+          keep.parent.mkdir(parents=True, exist_ok=True)
+          keep.write_text('<?xml version="1.0" encoding="utf-8"?>\n'
+                          '<resources xmlns:tools="http://schemas.android.com/tools" '
+                          'tools:keep="@drawable/*"/>\n')
+          with open('app/android/app/build.gradle.kts', 'a') as gradle:
+              gradle.write('\nandroid {\n    buildTypes {\n'
+                           '        getByName("release") {\n'
+                           '            isMinifyEnabled = false\n'
+                           '            isShrinkResources = false\n'
+                           '        }\n    }\n}\n')
+          PY
+
+      - name: Build APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../GlassMusic.apk
+
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" GlassMusic.apk \
+            --title "Glass Music build ${{ github.run_number }}" \
+            --notes "Download GlassMusic.apk and install it."
